@@ -90,14 +90,50 @@ export HOST_GID ?= $(shell id -g)
 .PHONY: setup up up-payments up-credentials up-hs up-gateway up-gateway-hs up-topology topology smoke-topology down clean smoke smoke-ario \
         smoke-toon smoke-payments smoke-x402 smoke-credentials smoke-provider smoke-provider2 \
         smoke-directory smoke-eviction smoke-extend-shape smoke-m1 smoke-m2 smoke-m3 smoke-m4 smoke-m5 smoke-m6 smoke-m7 smoke-ci smoke-hs hs-address \
+        smoke-release relay-image \
         state-guard logs ps test require-store-context require-anytoon-context require-gateway-context \
         require-provider-publisher devnet-status
 
 # The store image is BUILT from the store sibling checkout carrying the
 # local-endpoint-override change (STORE_TURBO_UPLOAD_URL / ARNS_SOLANA_*_URL);
 # the pinned upstream image predates it. See docker-compose.yml (store) and
-# README "Prerequisites".
-STORE_CONTEXT := ../../store-gaps-worktree
+# README "Prerequisites". Exported, so docker-compose.yml's build context
+# `${STORE_CONTEXT:-../../store-gaps-worktree}` picks it up — repoint it here
+# (or in your environment) if your checkout lives elsewhere:
+#     make up STORE_CONTEXT=/path/to/store
+# `make smoke-release` needs one that ALSO has store's 100 MiB job cap and
+# chunked kind 5094 upload (README §2, "Releases").
+export STORE_CONTEXT ?= ../../store-gaps-worktree
+
+# THE RELAY IMAGE is the pin in docker-compose.yml unless RELAY_CONTEXT names a
+# relay checkout: then every `up*` first builds `toon-sandbox-relay:local` from
+# it (its crates/relay/Dockerfile — a Rust build, minutes the first time) and
+# runs both relay services on that. Unset, nothing is built and nothing
+# changes. It is how the sandbox runs a relay newer than the pin, which
+# `make smoke-release` needs for the Releases page (README §2, "Releases").
+#     make up-topology NODES="relay store" CHAINS=evm RELAY_CONTEXT=/path/to/relay
+# RELAY_IMAGE alone names an image you already have, and builds nothing.
+ifneq ($(strip $(RELAY_CONTEXT)),)
+export RELAY_IMAGE ?= toon-sandbox-relay:local
+endif
+
+## build the relay image from RELAY_CONTEXT, when it is set. Every `up*` runs
+## it first; with RELAY_CONTEXT unset it does nothing.
+relay-image:
+	@if [ -n "$(strip $(RELAY_CONTEXT))" ]; then \
+		if [ ! -f "$(RELAY_CONTEXT)/crates/relay/Dockerfile" ]; then \
+			echo "ERROR: RELAY_CONTEXT=$(RELAY_CONTEXT) is not a relay checkout (no crates/relay/Dockerfile)."; \
+			echo "Unset it to run the pinned relay image."; \
+			exit 1; \
+		fi; \
+		echo "building $(RELAY_IMAGE) from $(RELAY_CONTEXT)"; \
+		docker build -f "$(RELAY_CONTEXT)/crates/relay/Dockerfile" -t "$(RELAY_IMAGE)" "$(RELAY_CONTEXT)"; \
+	fi
+
+# The `toon` binary `make smoke-release` runs: toon_cli's, built in its
+# checkout with `cargo build --locked`. The sandbox neither builds nor vendors
+# it. Exported for scripts/smoke-release.mjs.
+export TOON_BIN ?= ../../toon_cli/target/debug/toon
 
 # The claim-minter image is BUILT from the anytoon sibling checkout (there is
 # no published image for it). Exported, so docker-compose.yml's build context
@@ -206,7 +242,7 @@ setup:
 	fi
 
 ## start everything (chains + init jobs + gateway + bundler + TOON layer)
-up: state-guard require-store-context require-anytoon-context require-provider-publisher
+up: state-guard require-store-context require-anytoon-context require-provider-publisher relay-image
 	$(COMPOSE) up -d --build
 
 ## start the PAYMENT LAYER ONLY: anvil + solana-validator + the Solana seed
@@ -216,7 +252,7 @@ up: state-guard require-store-context require-anytoon-context require-provider-p
 ## No gateway, no bundler, no store, no gas station — and no store sibling
 ## checkout.
 up-payments: COMPOSE_PROFILE = payments
-up-payments: state-guard require-provider-publisher
+up-payments: state-guard require-provider-publisher relay-image
 	$(COMPOSE) up -d --build
 
 ## start the CREDENTIALS slice: the chains, the hub, the DEALER (infra#42, ADR
@@ -226,7 +262,7 @@ up-payments: state-guard require-provider-publisher
 ## anytoon sibling checkout (claim-minter builds from it) but NOT the store
 ## checkout — the whole point of the profile.
 up-credentials: COMPOSE_PROFILE = credentials
-up-credentials: state-guard require-anytoon-context
+up-credentials: state-guard require-anytoon-context relay-image
 	$(COMPOSE) up -d --build
 
 ## OPT-IN, and it takes a THIRD-PARTY DEPENDENCY: `full` plus the hidden-service
@@ -235,7 +271,7 @@ up-credentials: state-guard require-anytoon-context
 ## and fronts the anytoon issuer path with it. Never folded into `make up`: a
 ## cold start that can go red because a relay network had a bad day is not a
 ## sandbox. Expect a minute or two of bootstrapping, more on a cold volume.
-up-hs: state-guard require-store-context require-anytoon-context require-provider-publisher
+up-hs: state-guard require-store-context require-anytoon-context require-provider-publisher relay-image
 	# Build EVERYTHING first, including the images `up` would otherwise build
 	# later. A `--build` on the final `up` rebuilds the anon image, and a new
 	# image id makes compose RECREATE those containers — throwing away the
@@ -302,7 +338,7 @@ up-hs: state-guard require-store-context require-anytoon-context require-provide
 ## `node scripts/handover.mjs --withdraw <lease.json>` takes it off again.
 ## README §2, "The Workload Gateway", walks the whole path. The `hs` profile is
 ## NOT part of this: the hidden path is `make up-gateway-hs`, by hand.
-up-gateway: state-guard require-gateway-context require-provider-publisher
+up-gateway: state-guard require-gateway-context require-provider-publisher relay-image
 	@if [ "$(COMPOSE_PROFILE)" = full ]; then $(MAKE) --no-print-directory require-store-context require-anytoon-context; fi
 	$(COMPOSE_GW) up -d --build
 
@@ -342,7 +378,7 @@ up-gateway-hs: require-gateway-context
 ## connector whose rendered config changed is recreated on it. `make topology`
 ## prints what a selection would run and starts nothing;
 ## scripts/lib/topology.mjs is the planner, README §2 the guide.
-up-topology: state-guard
+up-topology: state-guard relay-image
 	@gates="$$(node scripts/topology.mjs gates)" || exit 1; \
 	  for gate in $$gates; do $(MAKE) --no-print-directory $$gate || exit 1; done
 	@node scripts/topology.mjs up
@@ -367,6 +403,24 @@ topology:
 ## nodes keep their own smokes (`make smoke`, `smoke-payments`, …).
 smoke-topology:
 	node scripts/smoke-topology.mjs
+
+## THE RELEASE RECIPE, end to end, with the `toon` binary (infra#60,
+## scripts/smoke-release.mjs) — for `make up`, or the smaller
+## `make up-topology NODES="relay store" CHAINS=evm`. An agent node made for
+## the run (its own home under .toon-client/, never yours) joins the hub and
+## releases a tagged git repo as the toon-nostr `git` skill says: the bundle
+## and the size check, the store route's base + per-KiB price asked before
+## anything is paid, a chunked kind 5094 upload with one `toon send` per chunk
+## — each paid exactly what was quoted — every txId fetched from the gateway
+## and compared by sha256, a 3063 per file and then the 30063. It then reads
+## the release back, finds it on the relay's Releases page, clones the fetched
+## bundle to the tagged commit, moves the tag, releases again and checks
+## `previous` and "re-released: previously commit X". Exits non-zero on any
+## failed check. Needs TOON_BIN (above), a store with the chunked upload
+## (STORE_CONTEXT) and, for the Releases page, a relay that has the tab
+## (RELAY_CONTEXT): README §2, "Releases".
+smoke-release:
+	node scripts/smoke-release.mjs
 
 ## print this sandbox's TWO `.anyone` addresses — the anytoon issuer path's and
 ## the HIDDEN PROVIDER's — re-rendering the three configs that name them.

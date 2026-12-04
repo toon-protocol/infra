@@ -157,10 +157,11 @@ hold the detailed findings).
   change that checkout carries (branch `feat/local-endpoint-overrides`:
   `STORE_TURBO_UPLOAD_URL`, `ARNS_SOLANA_RPC_URL`/`ARNS_SOLANA_WS_URL`) and
   the pinned upstream image predates it. `make up` preflights it and says how
-  to repoint the context (Makefile `STORE_CONTEXT` + the `store` service in
-  `docker-compose.yml`) if your checkout lives elsewhere; once upstream
-  ships the change, the commented image pin in `docker-compose.yml` works
-  again. The `payments` profile below never builds the store, so it needs
+  to repoint the context if your checkout lives elsewhere
+  (`make up STORE_CONTEXT=/path/to/store`, or the variable in your
+  environment: the Makefile exports it and the `store` service in
+  `docker-compose.yml` builds from it); once upstream ships the change, the
+  commented image pin in `docker-compose.yml` works again. The `payments` profile below never builds the store, so it needs
   none of this
 - **Full stack and `credentials` profile** — the **anytoon sibling checkout**
   at `../../anytoon`: the `claim-minter` image is BUILT from it
@@ -764,6 +765,99 @@ publishes four more virtual ports (3290, 7110, 8899, 8900), and the
 
 The workload gateway and the hidden provider are not topology nodes; they
 stay on `make up-gateway` and `make up-hs`.
+
+### Releases (`make smoke-release`)
+
+A **release** is a maintainer-signed, permanent copy of one tagged version of
+a repo: one full-history git bundle of the tagged commit, optional assets and
+release notes, kept on Arweave through the store (kind 5094) and named by a
+kind 30063 event with one kind 3063 per file (the relay repo's
+`docs/nips/nip-releases.md`). `make smoke-release`
+(`scripts/smoke-release.mjs`) runs the whole recipe with the **`toon`
+binary**, as the toon-nostr `git` skill's "Make a release" describes it, so a
+change in toon_cli, store, the relay or the skill that breaks releases fails
+here. It is the only smoke that drives `toon` rather than the JS client.
+
+```bash
+make up-topology NODES="relay store" CHAINS=evm \
+     STORE_CONTEXT=/path/to/store RELAY_CONTEXT=/path/to/relay
+make smoke-release TOON_BIN=/path/to/toon_cli/target/debug/toon
+```
+
+It needs the hub's relay and the store, so `make up` serves as well as the
+topology above. Three things come from sibling checkouts, each named by a
+variable:
+
+| variable | default | what it must have |
+|---|---|---|
+| `TOON_BIN` | `../../toon_cli/target/debug/toon` | a `toon` with `toon event sign --tags-file` (build it in a toon_cli checkout: `cargo build --locked`). The sandbox neither builds nor vendors it; the smoke stops by name on a binary without the flag |
+| `STORE_CONTEXT` | `../../store-gaps-worktree` | a store checkout with **both** the local-endpoint overrides (§6.4) and store's chunked kind 5094 upload with its 100 MiB job cap. The default checkout has only the first |
+| `RELAY_CONTEXT` | unset: the pinned image | a relay checkout with the Releases tab (`/repo/<npub>/<d>/releases`). Set, every `make up*` first builds `toon-sandbox-relay:local` from its `crates/relay/Dockerfile` (a Rust build: minutes the first time) and runs both relay services on it; `RELAY_IMAGE` names an image you already built instead. On the pinned relay every step passes but the two Releases-page ones, which fail by name |
+
+What it does, in the recipe's order:
+
+1. **An agent node of its own.** `toon init --network sandbox --clearnet …`
+   in a home made for the run (`.toon-client/smoke-release-<run>/home`, never
+   yours), funded on anvil, `toon up --foreground`, then
+   `toon join sandbox --deposit …`: a channel toward the hub, which pays the
+   store and the relay. The node is stopped when the smoke ends. `toon`
+   dials the endpoint a connector publishes, here a compose-network name the
+   host cannot resolve, and it takes no `hostFetch` (§3); so it reads the
+   hub's self-description through `scripts/lib/host-proxy.mjs`, a loopback
+   server that answers with the hub's own document, its compose origins
+   moved onto the host. Only that read goes through it: every packet goes
+   straight to the hub at `127.0.0.1:3200`.
+2. **A real git repo** with an annotated tag `v1.0.0`, and one asset. The
+   sandbox has no Blossom server, so the `30617` and `30618` are published
+   with no objects.
+3. **The bundle** (`git bundle create`, held to exactly `refs/tags/v1.0.0`
+   and a complete history) and **the size check** against the 100 MiB cap,
+   before anything is paid.
+4. **The price.** `toon describe` finds the store route and its
+   `{ base, per_kib }` price; every chunk is signed
+   (`toon event sign --kind 5094 --tags-file`) and priced (`toon probe`)
+   before the first send, and each quote is held to the hub's
+   `base + per_kib × KiB` for that request.
+5. **The chunked upload**: one signed event and one `toon send` per chunk,
+   each paid exactly what was quoted, `ack:<n>` until the last chunk and then
+   the txId. The store's connector's own book must move by what the hub
+   forwards (the total less the hub's 100 a packet).
+6. **Each txId is fetched from the local gateway** and its sha256 compared
+   with the file sent, before anything is signed about it.
+7. **A `3063` per file, then the `30063`**, read back with the NIP's filters:
+   one `a` under the signing key, the tag name, the peeled commit, one `e` per
+   file, exactly one bundle, no `previous`.
+8. **The relay's Releases page** lists the release: the tag, the commit, both
+   files with their whole sha256 and the clone command.
+9. **The bundle, fetched from the gateway again, clones** (`git clone -b`) to
+   the tagged commit, with the whole history.
+10. **The tag moves** and is released again: the new `30063` replaces the old
+    one and carries `previous` = the old commit, the first release's `3063`s
+    are still there, and the Releases page says "re-released: previously
+    commit X".
+
+Two things differ from a deployment, and the smoke says so where they bite:
+
+- **The gateway is plain http and serves a data item only at `/raw/<txId>`**
+  (`/<txId>` redirects to a sandbox subdomain nothing here resolves). So the
+  `3063`s name `http://localhost:3000/raw` as their gateway, where the NIP
+  wants an `https` origin, and `<gateway>/<txId>` still fetches. The Releases
+  page lists `https` gateways only, so in the sandbox it shows the files and
+  no gateway link ("No gateway named"); the smoke prints that as a note and
+  does not fail on it.
+- **The store serves Turbo's free tier only** (§6.4): a signed data item up
+  to 107,520 bytes. The smoke's repo is made so that its bundle is just over
+  one 90,000-byte chunk — two chunks, so the chunked upload is real — and
+  still fits. A release larger than that cannot be made here until the
+  sandbox has a Turbo payment service to price a paid upload against.
+
+**What has been run** (2026-12-04): `make up-topology NODES="relay store"
+CHAINS=evm` with a store checkout that merges store's chunked upload into
+the override branch and a relay built from a checkout with the Releases tab,
+then `make smoke-release` with a `toon` 0.6.0 that has `--tags-file`: every
+check passed, twice back to back. The connectors stayed on their pin: toon's
+embedded connector peers with it and pays through it as it is. On the pinned
+relay the same run failed only the two Releases-page steps (`426`).
 
 ### Hidden-service ingress (the `hs` profile) — opt-in, and it dials a real network
 
@@ -1832,8 +1926,8 @@ at release 2026.09.29.1). The validator loads it over the bundled SPL Token at
 
 ### 6.4 The store: local-endpoint overrides
 
-The `store` image is **built from `../../store-gaps-worktree`** (see
-Prerequisites) because that checkout carries the local-endpoint overrides
+The `store` image is **built from `STORE_CONTEXT`, by default
+`../../store-gaps-worktree`** (see Prerequisites) because that checkout carries the local-endpoint overrides
 the sandbox stands on — the released image has no such knobs and always
 aims at the production endpoints:
 
@@ -2749,7 +2843,15 @@ package bump changes it. Last, it checks `payment-channels` is loaded and execut
   `ARWEAVE_POST_DRY_RUN=true`). For finality-sensitive testing, use Solana
   devnet + Turbo's free devnet uploads.
 - **Store free tier only**: data items ≤ 107,520 bytes (the store's own
-  keyless-path gate — see §6.4).
+  keyless-path gate — see §6.4). `make smoke-release` therefore releases a
+  bundle of about 97 kB; the sandbox has no Turbo payment service, so the
+  paid upload path is not exercised.
+- **The local-endpoint overrides are on no released store.** They live on
+  store's `feat/local-endpoint-overrides` branch, which is not on store's
+  main, so the sandbox's store is always built from a checkout that carries
+  them (`STORE_CONTEXT`), and a store change made on main (the chunked
+  upload's job cap was one) reaches the sandbox only through a checkout that
+  merges the two.
 - **kind:5098 targets a sandbox probe**: the gas station whitelists
   `setTotalDeposit(bytes32,address,uint256)` on one target, and the sandbox's
   `SandboxTokenNetworkProbe` exposes exactly that selector and records

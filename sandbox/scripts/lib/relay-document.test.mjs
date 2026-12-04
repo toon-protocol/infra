@@ -212,7 +212,9 @@ test('no two relays share a connector, a write address, a subscribe address or a
 });
 
 test('every relay service is pinned to one digest, the Rust release that sells its feed', () => {
-  const pins = [...read('docker-compose.yml').matchAll(/^\s*image: ghcr\.io\/toon-protocol\/relay@(sha256:[0-9a-f]{64}) # (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`);
+  // The pin is the default of RELAY_IMAGE, which `RELAY_CONTEXT` sets to an
+  // image built from a relay checkout (Makefile, `relay-image`).
+  const pins = [...read('docker-compose.yml').matchAll(/^\s*image: \$\{RELAY_IMAGE:-ghcr\.io\/toon-protocol\/relay@(sha256:[0-9a-f]{64})\} # (\S+)/gm)].map((m) => `${m[1]} ${m[2]}`);
   assert.equal(pins.length, relayNodes.length, 'one pinned relay image per relay node');
   assert.equal(new Set(pins).size, 1, `relay pins differ: ${pins.join(', ')}`);
   assert.match(pins[0], / rust-\d{4}\.\d{2}\.\d{2}\.\d+$/, 'the pin comment names a rust-* release tag');
