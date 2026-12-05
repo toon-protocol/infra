@@ -27,6 +27,7 @@ STUB_GATEWAY=(docker compose -f "$HERE/docker-compose.stub-gateway.yml")
 NETWORKS=(edge-relay edge-store edge-gas edge-gateway edge-faucet edge-echo edge-onboarder edge-blossom)
 ZONE=devnet.toonprotocol.dev
 APEX=toonprotocol.dev   # the one connector
+UI=slopmachine.xyz      # the relay UI's own domain
 WORK=$(mktemp -d)
 
 # The production compose requires these; the internal CA uses none of them.
@@ -108,6 +109,21 @@ for old in proxy.ario proxy.gas proxy.gateway proxy.echo proxy.relay relay-ws; d
   out=$(get "$old.$ZONE" /ilp -o /dev/null -w '%{http_code}' 2>/dev/null || true)
   expect "$old.devnet is no longer served" "$out" "000"
 done
+
+echo "── the relay UI's own domain: $UI -> relay-ws:7100"
+out=$(get "$UI" / -i)
+expect "a browser at / is sent to /social" "$out" "HTTP/2 302"
+expect "... by a relative Location" "$out" "location: /social"
+out=$(get "$UI" /social -i)
+expect "/social reaches relay-ws" "$out" "upstream=relay-ws host=$UI path=/social"
+out=$(get "$UI" / -i --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket')
+expect "a WebSocket handshake at / reaches relay-ws, not the redirect" "$out" "path=/ upgrade=websocket"
+out=$(get "$UI" / -i -H 'Accept: application/nostr+json')
+expect "a NIP-11 request at / reaches relay-ws, not the redirect" "$out" "path=/ upgrade= accept=application/nostr+json"
+out=$(get "relay.$APEX" / -i)
+expect "relay.$APEX does not redirect / (the relay's 426 stays)" "$out" "upstream=relay-ws host=relay.$APEX path=/ "
+out=$(get "www.$UI" '/social/trending?x=1' -o /dev/null -w '%{http_code} %{redirect_url}')
+expect "www.$UI redirects permanently to the apex, path and query kept" "$out" "301 https://$UI/social/trending?x=1"
 
 echo "── the wildcard: <label>.gw -> https://gateway-gw:8443"
 out=$(get "workload.gw.$ZONE" / -i)

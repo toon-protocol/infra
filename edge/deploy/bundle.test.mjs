@@ -37,6 +37,10 @@ const sites = read('caddy/sites.caddy');
 
 // ── The contract (infra#24; the per-node overlays join under these) ─────────
 const ZONE = 'toonprotocol.dev';
+// The relay UI's own domain, in its own Porkbun zone.
+const UI_APEX = 'slopmachine.xyz';
+// Where a browser asking for `/` on it lands: the relay's everyone-feed.
+const UI_LANDING = '/social';
 const CONTRACT = {
   // THE connector, the relay's, at the apex, and its relay's WebSocket. Every
   // app on the devnet is a direct route of this one connector.
@@ -55,6 +59,13 @@ const CONTRACT = {
   [`onboard.devnet.${ZONE}`]: 'onboarder:4022',
   // blossom — blossom/deploy/Caddyfile: its public port only
   [`blossom.devnet.${ZONE}`]: 'blossom:3000',
+  // the relay UI's own domain: the relay's read port, as relay.${ZONE}
+  [UI_APEX]: 'relay-ws:7100',
+};
+
+// Names that only redirect, and where to. No upstream of their own.
+const REDIRECTS = {
+  [`www.${UI_APEX}`]: `https://${UI_APEX}{uri}`,
 };
 
 // The old per-node connector names and the relay's old names. They reached the
@@ -113,9 +124,18 @@ describe('the contract: every hostname on the host, and where it goes', () => {
     });
   }
 
+  for (const [host, target] of Object.entries(REDIRECTS)) {
+    it(`${host} redirects permanently to ${target}, and proxies nothing`, () => {
+      const site = siteFor(host);
+      assert.ok(site, `no site block serves ${host}`);
+      assert.deepEqual(upstreamsOf(site.body), []);
+      assert.match(site.body, new RegExp(`^\\s*redir ${escapeRegExp(target)} permanent$`, 'm'));
+    });
+  }
+
   it('serves no hostname outside the contract', () => {
     const served = blocks.flatMap((b) => b.addresses).sort();
-    assert.deepEqual(served, Object.keys(CONTRACT).sort());
+    assert.deepEqual(served, [...Object.keys(CONTRACT), ...Object.keys(REDIRECTS)].sort());
   });
 
   it('serves none of the old connector names any more', () => {
@@ -138,11 +158,11 @@ const GW_WORKLOADS = `gw.devnet.${ZONE}`; // the block that also holds *.gw
 const FAUCET = `faucet.devnet.${ZONE}`;
 const ONBOARD = `onboard.devnet.${ZONE}`;
 const BLOSSOM = `blossom.devnet.${ZONE}`;
-const RELAY = [`relay.${ZONE}`];
+const RELAY = [`relay.${ZONE}`, UI_APEX];
 // The one connector: it carries every app's traffic, the store's uploads
 // included, so it gets the connector fronts' rules and the largest body cap.
 const ONE = ZONE;
-const NEW_NAMES = [ZONE, `relay.${ZONE}`, BLOSSOM];
+const NEW_NAMES = [ZONE, `relay.${ZONE}`, BLOSSOM, UI_APEX, `www.${UI_APEX}`];
 
 // client_max_body_size, from each node's nginx `location /`. nginx's `m` is
 // MiB, so these are written in Caddy's binary units.
@@ -272,6 +292,36 @@ describe('the gateway', () => {
 
   it('touches Host nowhere else: every other upstream is plain HTTP and gets it untouched', () => {
     assert.equal([...sites.matchAll(/header_up\s+Host/gi)].length, 1);
+  });
+});
+
+describe('the relay UI\'s own domain', () => {
+  // The relay answers a plain `GET /` 426 on purpose (relay ADR 0001), so a
+  // browser at the bare domain is sent to a UI page instead. A WebSocket
+  // handshake or a NIP-11 request at `/` must still reach the relay.
+  const matcher = () => {
+    const m = body(UI_APEX).match(/^\s*@browser_root \{\n([\s\S]*?)^\s*\}$/m);
+    assert.ok(m, 'no @browser_root matcher');
+    return m[1];
+  };
+
+  it(`redirects a browser asking for / to ${UI_LANDING}, temporarily`, () => {
+    assert.match(body(UI_APEX), new RegExp(`^\\s*redir @browser_root ${escapeRegExp(UI_LANDING)} 302$`, 'm'));
+  });
+
+  it('matches only a GET or HEAD of / itself', () => {
+    assert.match(matcher(), /^\s*method GET HEAD$/m);
+    assert.match(matcher(), /^\s*path \/$/m);
+  });
+
+  it('leaves WebSocket handshakes and NIP-11 to the relay', () => {
+    assert.match(matcher(), /^\s*not header Upgrade \*$/m);
+    assert.match(matcher(), /^\s*not header Accept \*application\/nostr\+json\*$/m);
+  });
+
+  it('redirects / on no other name: relay.toonprotocol.dev keeps its 426', () => {
+    const redirecting = blocks.filter((b) => /^\s*redir @/m.test(b.body)).flatMap((b) => b.addresses);
+    assert.deepEqual(redirecting, [UI_APEX]);
   });
 });
 
