@@ -16,6 +16,8 @@
 #   hostname (.toonprotocol.dev)   upstream                  network
 #   (the apex itself)              relay-proxy:3000          edge-relay   (THE connector)
 #   relay                          relay-ws:7100             edge-relay   (Nostr WS)
+#   slopmachine.xyz (own zone)     relay-ws:7100             edge-relay   (relay UIs)
+#   www.slopmachine.xyz            redirect to the apex      -
 #   dvm.devnet                     store-dvm:3400            edge-store   (health)
 #   gas.devnet                     gas-web:3400              edge-gas     (health)
 #   gw.devnet, *.gw.devnet         https://gateway-gw:8443   edge-gateway (workloads)
@@ -152,6 +154,40 @@ relay.toonprotocol.dev {
 	reverse_proxy relay-ws:7100 {
 		stream_close_delay 5m
 	}
+}
+
+# ── slopmachine.xyz: the relay UI's own domain ───────────────────────────
+# The same relay read port as relay.toonprotocol.dev, under a name of its own
+# (its own Porkbun zone, so DNS-01 works the same way). New names, so
+# `import patient_dns01`. Unlimited like the relay's other name.
+#
+# The relay answers a plain `GET /` 426 on purpose (relay ADR 0001: fleet
+# health checks rely on it), and serves its read-only UIs under path
+# prefixes. On this name only, a browser asking for `/` is sent to /social,
+# the relay's everyone-feed: the broadest page, which links on to profiles,
+# repos (/repo) and the rest. A request that carries an Upgrade header (a
+# WebSocket handshake) or asks for `application/nostr+json` (NIP-11) is not a
+# browser page load, and still reaches the relay at `/` untouched. 302, not
+# 301, so the landing page can change without browsers having cached it.
+slopmachine.xyz {
+	import patient_dns01
+
+	@browser_root {
+		method GET HEAD
+		path /
+		not header Upgrade *
+		not header Accept *application/nostr+json*
+	}
+	redir @browser_root /social 302
+
+	reverse_proxy relay-ws:7100 {
+		stream_close_delay 5m
+	}
+}
+
+www.slopmachine.xyz {
+	import patient_dns01
+	redir https://slopmachine.xyz{uri} permanent
 }
 
 # ── store ────────────────────────────────────────────────────────────────────

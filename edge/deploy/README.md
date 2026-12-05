@@ -24,6 +24,14 @@ connector names (`proxy.{relay,ario,gas,gateway,echo}.devnet`) and
 `relay-ws.devnet` are no longer served; the toon CLI's devnet preset names the
 apex and `relay.toonprotocol.dev`.
 
+The relay's read-only UIs also have a domain of their own, `slopmachine.xyz`,
+which reaches the same relay read port as `relay.toonprotocol.dev`. The relay
+answers a plain `GET /` with 426 on purpose, so on that name only, a browser
+asking for `/` is redirected (302) to `/social`, the relay's everyone-feed,
+which links on to profiles, repos and the rest. A WebSocket handshake or a
+NIP-11 request (`Accept: application/nostr+json`) at `/` still reaches the
+relay. `www.slopmachine.xyz` redirects permanently to the apex.
+
 Why not one flat network: on one, every node could reach every other node's
 connector, its `/admin` included, and the gateway's handover door, none of
 which is ever public. With a network per node, only the edge reaches a node,
@@ -32,13 +40,15 @@ checks this.
 
 ## The contract
 
-All hostnames are under `toonprotocol.dev`. `caddy/sites.caddy` is the source
-of truth and `bundle.test.mjs` holds it still.
+All hostnames are under `toonprotocol.dev` except the relay UI's own domain,
+`slopmachine.xyz`. `caddy/sites.caddy` is the source of truth and
+`bundle.test.mjs` holds it still.
 
 | Node | Network | Hostname | Alias | Port |
 |---|---|---|---|---|
 | relay (the one connector) | `edge-relay` | `toonprotocol.dev` (the apex) | `relay-proxy` | 3000 |
 | relay | `edge-relay` | `relay` (WebSocket) | `relay-ws` | 7100 |
+| relay (its UIs) | `edge-relay` | `slopmachine.xyz` (`www.` redirects to it) | `relay-ws` | 7100 |
 | store | `edge-store` | `dvm.devnet` | `store-dvm` | 3400 |
 | gas | `edge-gas` | `gas.devnet` | `gas-web` | 3400 |
 | gateway | `edge-gateway` | `gw.devnet`, `*.gw.devnet` | `gateway-gw` | 8443 (**TLS**) |
@@ -83,7 +93,7 @@ Every name is issued over **DNS-01 through Porkbun** (`caddy/Caddyfile`). The
 wildcard `*.gw.devnet` can only be issued that way. For the other names it
 means a certificate exists **before** their DNS is flipped to this host, so
 moving a node (infra#25) has no TLS gap. Porkbun API access must be enabled
-for `toonprotocol.dev`.
+for `toonprotocol.dev` and for `slopmachine.xyz`.
 
 A brand-new name can take several minutes to issue. `onboard.devnet` took about
 seven (infra#23): Porkbun's nameservers took longer to serve the challenge
@@ -97,7 +107,8 @@ The two names new with the one connector, `toonprotocol.dev` and
 30s wait for Porkbun and **no** propagation check of certmagic's own
 (`propagation_timeout -1`), so Let's Encrypt is what checks the TXT record.
 On the mainnet box certmagic's own check timed out for brand-new names even
-though the records resolved publicly. That issuer is Let's Encrypt alone, with
+though the records resolved publicly. `blossom.devnet`, `slopmachine.xyz` and
+`www.slopmachine.xyz` import it too, for the same reason. That issuer is Let's Encrypt alone, with
 no ZeroSSL fallback. `test/Caddyfile` defines the same snippet as
 `tls internal`.
 
@@ -219,11 +230,15 @@ edge/deploy/test/smoke.sh                 # the edge on local Docker, end to end
 and production's `sites.caddy`. The only change is Caddy's internal CA in
 place of ACME (`test/Caddyfile`), on loopback ports 18080 and 18443. It starts
 two stub nodes, each in **its own** compose project on **its own** network,
-the way an overlay joins: the one connector's `relay-proxy` on `edge-relay`,
+the way an overlay joins: the one connector's `relay-proxy` and the relay's
+`relay-ws` on `edge-relay`,
 and the wildcard's `gateway-gw` on `edge-gateway`. Then it checks:
 
 - routing, `Host`, `X-Forwarded-Proto`, the TLS hop and its SNI, and that
   no old connector name is served any more;
+- that `slopmachine.xyz` sends a browser at `/` to `/social` while a
+  WebSocket handshake or a NIP-11 request at `/` reaches the relay, that
+  `relay.toonprotocol.dev` does not redirect, and that `www.` redirects;
 - the wildcard certificate and `no_grant`;
 - `/admin`, the body cap, CORS, the redirect, and a 502 for a node that is down;
 - the rate limit and `mem_limit`;
