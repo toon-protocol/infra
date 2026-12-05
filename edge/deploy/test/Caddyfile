@@ -17,4 +17,10 @@
 	tls internal
 }
 
+# Production's HTTP-01-only issuance for the names the edge holds no DNS power
+# over (../caddy/Caddyfile), likewise the internal CA here.
+(http01) {
+	tls internal
+}
+
 import /etc/caddy/sites.caddy
