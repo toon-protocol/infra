@@ -2,9 +2,9 @@
 # public hostname the host's nodes serve. The sites are in ./sites.caddy; this
 # file is only how certificates are obtained.
 #
-# ── DNS-01 for every name, through Porkbun ───────────────────────────────────
+# ── DNS-01 through Porkbun, by default ───────────────────────────────────────
 # The wildcard *.gw.devnet needs DNS-01. The other names could use HTTP-01, but
-# DNS-01 for all of them means a certificate is issued BEFORE that name's DNS
+# DNS-01 for them means a certificate is issued BEFORE that name's DNS
 # record is flipped to this host: moving a node (infra#25) has no window in
 # which its name points here and has no certificate, and no failed HTTP-01
 # attempts pile up against Let's Encrypt's rate limit while a name still points
@@ -14,12 +14,28 @@
 # they never appear in the adapted JSON config that Caddy's admin API serves.
 # Porkbun's API must be enabled for toonprotocol.dev (domain settings, "API
 # Access"), or every issuance fails with a 4xx from Porkbun.
+#
+# The default is two `cert_issuer`s (Let's Encrypt, then ZeroSSL, as Caddy's
+# own default), each over DNS-01, NOT the `acme_dns` option. `acme_dns` puts
+# its provider into EVERY ACME issuer, a site's own `tls { issuer acme }`
+# included, and DNS-01 then disables HTTP-01 and TLS-ALPN-01 for that issuer:
+# no site could opt out. A `cert_issuer` is only a default, which a site's own
+# issuer replaces (`(http01)` below).
 {
 	email {$ACME_EMAIL}
 
-	acme_dns porkbun {
-		api_key {env.PORKBUN_API_KEY}
-		api_secret_key {env.PORKBUN_SECRET_KEY}
+	cert_issuer acme {
+		dns porkbun {
+			api_key {env.PORKBUN_API_KEY}
+			api_secret_key {env.PORKBUN_SECRET_KEY}
+		}
+	}
+	cert_issuer acme {
+		dir https://acme.zerossl.com/v2/DV90
+		dns porkbun {
+			api_key {env.PORKBUN_API_KEY}
+			api_secret_key {env.PORKBUN_SECRET_KEY}
+		}
 	}
 
 	servers {
@@ -37,14 +53,31 @@
 # challenge TXT already resolved publicly. Fixed there per site, as here: wait
 # a flat 30s for Porkbun's nameservers, and skip certmagic's check
 # (propagation_timeout -1), so Let's Encrypt itself is what checks the record.
+# An explicit `issuer acme`, so it is Let's Encrypt alone: the `tls` shortcuts
+# (`tls { dns ... }`) would inherit the global ZeroSSL issuer too.
 (patient_dns01) {
 	tls {
-		dns porkbun {
-			api_key {env.PORKBUN_API_KEY}
-			api_secret_key {env.PORKBUN_SECRET_KEY}
+		issuer acme {
+			dns porkbun {
+				api_key {env.PORKBUN_API_KEY}
+				api_secret_key {env.PORKBUN_SECRET_KEY}
+			}
+			propagation_delay 30s
+			propagation_timeout -1
 		}
-		propagation_delay 30s
-		propagation_timeout -1
+	}
+}
+
+# ── No DNS-01: HTTP-01 / TLS-ALPN-01 only ────────────────────────────────────
+# Imported by slopmachine.xyz and www.slopmachine.xyz. The edge must hold no
+# DNS power over this domain; its API access at the registrar is off. So
+# Let's Encrypt validates over ports 80/443 of this host instead, which means
+# the name must already point here when its certificate is issued or renewed.
+# An issuer of the site's own, with no `dns`, replaces the global DNS-01
+# `cert_issuer`s above.
+(http01) {
+	tls {
+		issuer acme
 	}
 }
 

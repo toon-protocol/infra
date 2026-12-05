@@ -2,8 +2,9 @@
 #
 # Imported by ./Caddyfile (production: ACME over DNS-01 through Porkbun) and
 # by ../test/Caddyfile (a local smoke test: Caddy's internal CA). Site blocks
-# only. The one thing about certificates here is `import patient_dns01` on the
-# names that need it; each Caddyfile defines that snippet its own way.
+# only. The one thing about certificates here is `import patient_dns01` or
+# `import http01` on the names that need it; each Caddyfile defines those
+# snippets its own way.
 #
 # ── The contract (infra#24) ──────────────────────────────────────────────────
 # Each node's own repository ships a shared-edge overlay that joins its
@@ -157,9 +158,10 @@ relay.toonprotocol.dev {
 }
 
 # ── slopmachine.xyz: the relay UI's own domain ───────────────────────────
-# The same relay read port as relay.toonprotocol.dev, under a name of its own
-# (its own Porkbun zone, so DNS-01 works the same way). New names, so
-# `import patient_dns01`. Unlimited like the relay's other name.
+# The same relay read port as relay.toonprotocol.dev, under a name of its own.
+# `import http01`, not DNS-01: the edge must hold no DNS power over this
+# domain; its API access at the registrar is off (./Caddyfile). Unlimited like
+# the relay's other name.
 #
 # The relay answers a plain `GET /` 426 on purpose (relay ADR 0001: fleet
 # health checks rely on it), and serves its read-only UIs under path
@@ -170,7 +172,7 @@ relay.toonprotocol.dev {
 # browser page load, and still reaches the relay at `/` untouched. 302, not
 # 301, so the landing page can change without browsers having cached it.
 slopmachine.xyz {
-	import patient_dns01
+	import http01
 
 	@browser_root {
 		method GET HEAD
@@ -186,7 +188,7 @@ slopmachine.xyz {
 }
 
 www.slopmachine.xyz {
-	import patient_dns01
+	import http01
 	redir https://slopmachine.xyz{uri} permanent
 }
 

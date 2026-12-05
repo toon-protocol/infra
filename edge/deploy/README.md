@@ -89,11 +89,24 @@ every dial, so a recreated node container needs no edge reload.
 
 ## Certificates
 
-Every name is issued over **DNS-01 through Porkbun** (`caddy/Caddyfile`). The
-wildcard `*.gw.devnet` can only be issued that way. For the other names it
-means a certificate exists **before** their DNS is flipped to this host, so
-moving a node (infra#25) has no TLS gap. Porkbun API access must be enabled
-for `toonprotocol.dev` and for `slopmachine.xyz`.
+Every `toonprotocol.dev` name is issued over **DNS-01 through Porkbun**
+(`caddy/Caddyfile`). The wildcard `*.gw.devnet` can only be issued that way.
+For the other names it means a certificate exists **before** their DNS is
+flipped to this host, so moving a node (infra#25) has no TLS gap. Porkbun API
+access must be enabled for `toonprotocol.dev`.
+
+`slopmachine.xyz` and `www.slopmachine.xyz` are the exception: they import
+`http01` and are issued over **HTTP-01 / TLS-ALPN-01**, with no DNS issuer at
+all. The edge must hold no DNS power over this domain; its API access at the
+registrar is off. Their names must point at this host before a certificate is
+issued or renewed, and ports 80 and 443 must reach Caddy.
+
+The DNS-01 default is two global `cert_issuer`s (Let's Encrypt, then ZeroSSL),
+not the `acme_dns` option. `acme_dns` adds its provider to every ACME issuer,
+a site's own included, and DNS-01 then turns HTTP-01 and TLS-ALPN-01 off, so
+no site could opt out. To check which sites can use DNS, run `caddy adapt` and
+read `apps.tls.automation.policies`: the slopmachine policy's issuer has no
+`challenges.dns`.
 
 A brand-new name can take several minutes to issue. `onboard.devnet` took about
 seven (infra#23): Porkbun's nameservers took longer to serve the challenge
@@ -107,10 +120,9 @@ The two names new with the one connector, `toonprotocol.dev` and
 30s wait for Porkbun and **no** propagation check of certmagic's own
 (`propagation_timeout -1`), so Let's Encrypt is what checks the TXT record.
 On the mainnet box certmagic's own check timed out for brand-new names even
-though the records resolved publicly. `blossom.devnet`, `slopmachine.xyz` and
-`www.slopmachine.xyz` import it too, for the same reason. That issuer is Let's Encrypt alone, with
-no ZeroSSL fallback. `test/Caddyfile` defines the same snippet as
-`tls internal`.
+though the records resolved publicly. `blossom.devnet` imports it too, for
+the same reason. That issuer is Let's Encrypt alone, with no ZeroSSL fallback.
+`test/Caddyfile` defines the same snippet, and `http01`, as `tls internal`.
 
 ## The image
 

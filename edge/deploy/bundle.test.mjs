@@ -19,7 +19,8 @@
 //     HERE, under their literal names, Caddy joins all eight, and no flat
 //     network joins the nodes;
 //   * the Caddy image is pinned by digest, because the Porkbun key lives in it;
-//   * the wildcard is issued over DNS-01 through Porkbun, keys from the env;
+//   * the wildcard is issued over DNS-01 through Porkbun, keys from the env,
+//     and slopmachine.xyz is issued over NO DNS issuer at all;
 //   * the per-node rules the old nginx/Caddy fronts applied beyond plain
 //     proxying: /admin, body limits, CORS, the gateway's TLS upstream;
 //   * exposure: only 80/443 are published, and only by Caddy;
@@ -162,7 +163,10 @@ const RELAY = [`relay.${ZONE}`, UI_APEX];
 // The one connector: it carries every app's traffic, the store's uploads
 // included, so it gets the connector fronts' rules and the largest body cap.
 const ONE = ZONE;
-const NEW_NAMES = [ZONE, `relay.${ZONE}`, BLOSSOM, UI_APEX, `www.${UI_APEX}`];
+const NEW_NAMES = [ZONE, `relay.${ZONE}`, BLOSSOM];
+// The names the edge holds no DNS power over: their domain's API access at the
+// registrar is off, so they are issued over HTTP-01 / TLS-ALPN-01 only.
+const NO_DNS_NAMES = [UI_APEX, `www.${UI_APEX}`];
 
 // client_max_body_size, from each node's nginx `location /`. nginx's `m` is
 // MiB, so these are written in Caddy's binary units.
@@ -344,17 +348,37 @@ const IMAGE = 'ghcr.io/toon-protocol/edge-caddy';
 describe('certificates', () => {
   const caddyfile = () => read('caddy/Caddyfile');
 
-  it('validates over DNS-01 through Porkbun, with the keys read from the environment at runtime', () => {
-    // A wildcard is issued over DNS-01 only. Global, so every other name is
-    // issued the same way and before its DNS record is flipped to this host.
-    assert.match(caddyfile(), /acme_dns porkbun \{\s*api_key \{env\.PORKBUN_API_KEY\}\s*api_secret_key \{env\.PORKBUN_SECRET_KEY\}\s*\}/);
+  it('validates over DNS-01 through Porkbun by default, with the keys read from the environment at runtime', () => {
+    // A wildcard is issued over DNS-01 only. The default issuers, so every
+    // other name is issued the same way and before its DNS record is flipped
+    // to this host: Let's Encrypt, then ZeroSSL, as Caddy's own default.
+    const dns = String.raw`dns porkbun \{\s*api_key \{env\.PORKBUN_API_KEY\}\s*api_secret_key \{env\.PORKBUN_SECRET_KEY\}\s*\}`;
+    assert.match(caddyfile(), new RegExp(String.raw`^\tcert_issuer acme \{\s*${dns}\s*\}`, 'm'));
+    assert.match(caddyfile(), new RegExp(String.raw`^\tcert_issuer acme \{\s*dir https://acme\.zerossl\.com/v2/DV90\s*${dns}\s*\}`, 'm'));
+    // NOT `acme_dns`: it forces DNS-01 into every ACME issuer, a site's own
+    // included, and no site could then opt out of it.
+    assert.doesNotMatch(caddyfile(), /^\s*acme_dns\b/m);
+  });
+
+  it('issues slopmachine.xyz over no DNS issuer: the edge holds no DNS power over it', () => {
+    // Its own `issuer acme` with nothing in it replaces the global DNS-01
+    // issuers; Let's Encrypt then validates over HTTP-01 / TLS-ALPN-01.
+    assert.match(caddyfile(), /^\(http01\) \{\s*tls \{\s*issuer acme\s*\}\s*\}/m);
+    const importing = blocks.filter((b) => /^\s*import http01$/m.test(b.body)).flatMap((b) => b.addresses);
+    assert.deepEqual(importing.sort(), [...NO_DNS_NAMES].sort());
+    // And nothing else hands those blocks a DNS issuer.
+    for (const b of blocks.filter((b) => b.addresses.some((a) => NO_DNS_NAMES.includes(a)))) {
+      assert.doesNotMatch(b.body, /patient_dns01|\bdns\b|porkbun/, `${b.addresses} gets a DNS issuer`);
+    }
   });
 
   it('waits out Porkbun for the names new with the one connector, and only those', () => {
     // On the mainnet box, certmagic's own propagation check timed out for
     // brand-new names although the TXT records resolved publicly. A flat 30s
     // delay and no check of its own (Let's Encrypt checks) fixed it per site.
-    assert.match(caddyfile(), /^\(patient_dns01\) \{\s*tls \{\s*dns porkbun \{\s*api_key \{env\.PORKBUN_API_KEY\}\s*api_secret_key \{env\.PORKBUN_SECRET_KEY\}\s*\}\s*propagation_delay 30s\s*propagation_timeout -1\s*\}\s*\}/m);
+    // An explicit issuer, so Let's Encrypt alone, as before the global
+    // ZeroSSL issuer: the `tls { dns ... }` shortcut would inherit it.
+    assert.match(caddyfile(), /^\(patient_dns01\) \{\s*tls \{\s*issuer acme \{\s*dns porkbun \{\s*api_key \{env\.PORKBUN_API_KEY\}\s*api_secret_key \{env\.PORKBUN_SECRET_KEY\}\s*\}\s*propagation_delay 30s\s*propagation_timeout -1\s*\}\s*\}\s*\}/m);
     const importing = blocks.filter((b) => /^\s*import patient_dns01$/m.test(b.body)).flatMap((b) => b.addresses);
     assert.deepEqual(importing.sort(), [...NEW_NAMES].sort());
     // Nothing else about certificates lives in the site table.
@@ -378,6 +402,7 @@ describe('certificates', () => {
     assert.match(test, /^import \/etc\/caddy\/sites\.caddy$/m);
     // The patient snippet the new names import exists here too, as the internal CA.
     assert.match(test, /^\(patient_dns01\) \{\s*tls internal\s*\}/m);
+    assert.match(test, /^\(http01\) \{\s*tls internal\s*\}/m);
     assert.doesNotMatch(test, /reverse_proxy/);
   });
 });
