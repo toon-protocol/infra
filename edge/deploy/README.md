@@ -24,13 +24,15 @@ connector names (`proxy.{relay,ario,gas,gateway,echo}.devnet`) and
 `relay-ws.devnet` are no longer served; the toon CLI's devnet preset names the
 apex and `relay.toonprotocol.dev`.
 
-The relay's read-only UIs also have a domain of their own, `slopmachine.xyz`,
-which reaches the same relay read port as `relay.toonprotocol.dev`. The relay
-answers a plain `GET /` with 426 on purpose, so on that name only, a browser
+The relay's read-only UIs also have two domains of their own,
+`slopmachine.xyz` and `spaceturtle.app`, served by one site block. Both reach
+the same relay read port as `relay.toonprotocol.dev`. The relay answers a
+plain `GET /` with 426 on purpose, so on those two names only, a browser
 asking for `/` is redirected (302) to `/social`, the relay's everyone-feed,
 which links on to profiles, repos and the rest. A WebSocket handshake or a
 NIP-11 request (`Accept: application/nostr+json`) at `/` still reaches the
-relay. `www.slopmachine.xyz` redirects permanently to the apex.
+relay. `www.slopmachine.xyz` and `www.spaceturtle.app` each redirect
+permanently to their own apex.
 
 Why not one flat network: on one, every node could reach every other node's
 connector, its `/admin` included, and the gateway's handover door, none of
@@ -40,8 +42,8 @@ checks this.
 
 ## The contract
 
-All hostnames are under `toonprotocol.dev` except the relay UI's own domain,
-`slopmachine.xyz`. `caddy/sites.caddy` is the source of truth and
+All hostnames are under `toonprotocol.dev` except the relay UIs' own domains,
+`slopmachine.xyz` and `spaceturtle.app`. `caddy/sites.caddy` is the source of truth and
 `bundle.test.mjs` holds it still.
 
 | Node | Network | Hostname | Alias | Port |
@@ -49,6 +51,7 @@ All hostnames are under `toonprotocol.dev` except the relay UI's own domain,
 | relay (the one connector) | `edge-relay` | `toonprotocol.dev` (the apex) | `relay-proxy` | 3000 |
 | relay | `edge-relay` | `relay` (WebSocket) | `relay-ws` | 7100 |
 | relay (its UIs) | `edge-relay` | `slopmachine.xyz` (`www.` redirects to it) | `relay-ws` | 7100 |
+| relay (its UIs) | `edge-relay` | `spaceturtle.app` (`www.` redirects to it) | `relay-ws` | 7100 |
 | store | `edge-store` | `dvm.devnet` | `store-dvm` | 3400 |
 | gas | `edge-gas` | `gas.devnet` | `gas-web` | 3400 |
 | gateway | `edge-gateway` | `gw.devnet`, `*.gw.devnet` | `gateway-gw` | 8443 (**TLS**) |
@@ -95,18 +98,20 @@ For the other names it means a certificate exists **before** their DNS is
 flipped to this host, so moving a node (infra#25) has no TLS gap. Porkbun API
 access must be enabled for `toonprotocol.dev`.
 
-`slopmachine.xyz` and `www.slopmachine.xyz` are the exception: they import
-`http01` and are issued over **HTTP-01 / TLS-ALPN-01**, with no DNS issuer at
-all. The edge must hold no DNS power over this domain; its API access at the
-registrar is off. Their names must point at this host before a certificate is
-issued or renewed, and ports 80 and 443 must reach Caddy.
+The relay UI domains are the exception: `slopmachine.xyz`, `spaceturtle.app`
+and the `www.` name of each import `http01` and are issued over **HTTP-01 /
+TLS-ALPN-01**, with no DNS issuer at all. The edge must hold no DNS power over
+these domains: their issuer is never given the Porkbun key, and
+`slopmachine.xyz`'s API access at the registrar is off as well. Their names
+must point at this host before a certificate is issued or renewed, and ports
+80 and 443 must reach Caddy.
 
 The DNS-01 default is two global `cert_issuer`s (Let's Encrypt, then ZeroSSL),
 not the `acme_dns` option. `acme_dns` adds its provider to every ACME issuer,
 a site's own included, and DNS-01 then turns HTTP-01 and TLS-ALPN-01 off, so
 no site could opt out. To check which sites can use DNS, run `caddy adapt` and
-read `apps.tls.automation.policies`: the slopmachine policy's issuer has no
-`challenges.dns`.
+read `apps.tls.automation.policies`: the policy for the relay UI domains has
+an issuer with no `challenges.dns`.
 
 A brand-new name can take several minutes to issue. `onboard.devnet` took about
 seven (infra#23): Porkbun's nameservers took longer to serve the challenge
@@ -248,9 +253,10 @@ and the wildcard's `gateway-gw` on `edge-gateway`. Then it checks:
 
 - routing, `Host`, `X-Forwarded-Proto`, the TLS hop and its SNI, and that
   no old connector name is served any more;
-- that `slopmachine.xyz` sends a browser at `/` to `/social` while a
-  WebSocket handshake or a NIP-11 request at `/` reaches the relay, that
-  `relay.toonprotocol.dev` does not redirect, and that `www.` redirects;
+- that `slopmachine.xyz` and `spaceturtle.app` each send a browser at `/` to
+  `/social` while a WebSocket handshake or a NIP-11 request at `/` reaches the
+  relay, that `relay.toonprotocol.dev` does not redirect, and that each `www.`
+  name redirects to its own apex;
 - the wildcard certificate and `no_grant`;
 - `/admin`, the body cap, CORS, the redirect, and a 502 for a node that is down;
 - the rate limit and `mem_limit`;

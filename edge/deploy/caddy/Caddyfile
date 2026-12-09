@@ -69,10 +69,12 @@
 }
 
 # ── No DNS-01: HTTP-01 / TLS-ALPN-01 only ────────────────────────────────────
-# Imported by slopmachine.xyz and www.slopmachine.xyz. The edge must hold no
-# DNS power over this domain; its API access at the registrar is off. So
+# Imported by the relay UIs' own domains: slopmachine.xyz, spaceturtle.app
+# and the www name of each. The edge must hold no DNS power over these
+# domains: the Porkbun key is never offered to their issuer, and
+# slopmachine.xyz's API access at the registrar is off as well. So
 # Let's Encrypt validates over ports 80/443 of this host instead, which means
-# the name must already point here when its certificate is issued or renewed.
+# a name must already point here when its certificate is issued or renewed.
 # An issuer of the site's own, with no `dns`, replaces the global DNS-01
 # `cert_issuer`s above.
 (http01) {

@@ -19,6 +19,8 @@
 #   relay                          relay-ws:7100             edge-relay   (Nostr WS)
 #   slopmachine.xyz (own zone)     relay-ws:7100             edge-relay   (relay UIs)
 #   www.slopmachine.xyz            redirect to the apex      -
+#   spaceturtle.app (own zone)     relay-ws:7100             edge-relay   (relay UIs)
+#   www.spaceturtle.app            redirect to the apex      -
 #   dvm.devnet                     store-dvm:3400            edge-store   (health)
 #   gas.devnet                     gas-web:3400              edge-gas     (health)
 #   gw.devnet, *.gw.devnet         https://gateway-gw:8443   edge-gateway (workloads)
@@ -157,21 +159,22 @@ relay.toonprotocol.dev {
 	}
 }
 
-# ── slopmachine.xyz: the relay UI's own domain ───────────────────────────
-# The same relay read port as relay.toonprotocol.dev, under a name of its own.
-# `import http01`, not DNS-01: the edge must hold no DNS power over this
-# domain; its API access at the registrar is off (./Caddyfile). Unlimited like
-# the relay's other name.
+# ── slopmachine.xyz and spaceturtle.app: the relay UIs' own domains ──────
+# The same relay read port as relay.toonprotocol.dev, under two names of its
+# own, each in its own zone. One site block for both, so the two domains
+# cannot drift apart; Caddy still issues each name its own certificate.
+# `import http01`, not DNS-01: the edge must hold no DNS power over these
+# domains (./Caddyfile). Unlimited like the relay's other name.
 #
 # The relay answers a plain `GET /` 426 on purpose (relay ADR 0001: fleet
 # health checks rely on it), and serves its read-only UIs under path
-# prefixes. On this name only, a browser asking for `/` is sent to /social,
+# prefixes. On these names only, a browser asking for `/` is sent to /social,
 # the relay's everyone-feed: the broadest page, which links on to profiles,
 # repos (/repo) and the rest. A request that carries an Upgrade header (a
 # WebSocket handshake) or asks for `application/nostr+json` (NIP-11) is not a
 # browser page load, and still reaches the relay at `/` untouched. 302, not
 # 301, so the landing page can change without browsers having cached it.
-slopmachine.xyz {
+slopmachine.xyz, spaceturtle.app {
 	import http01
 
 	@browser_root {
@@ -187,9 +190,15 @@ slopmachine.xyz {
 	}
 }
 
+# Each www name redirects to its own apex, so each has a block of its own.
 www.slopmachine.xyz {
 	import http01
 	redir https://slopmachine.xyz{uri} permanent
+}
+
+www.spaceturtle.app {
+	import http01
+	redir https://spaceturtle.app{uri} permanent
 }
 
 # ── store ────────────────────────────────────────────────────────────────────

@@ -18,7 +18,7 @@ http://:3000 {
 }
 
 # The relay's read port (relay-ws): echoes the path and the two headers that
-# decide whether the edge may redirect `/` on the relay UI's own domain.
+# decide whether the edge may redirect `/` on the relay UIs' own domains.
 http://:7100 {
 	respond "upstream=relay-ws host={host} path={path} upgrade={header.Upgrade} accept={header.Accept}" 200
 }
