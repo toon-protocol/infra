@@ -20,7 +20,8 @@
 //     network joins the nodes;
 //   * the Caddy image is pinned by digest, because the Porkbun key lives in it;
 //   * the wildcard is issued over DNS-01 through Porkbun, keys from the env,
-//     and slopmachine.xyz is issued over NO DNS issuer at all;
+//     and the relay UI domains (slopmachine.xyz, spaceturtle.app) are issued
+//     over NO DNS issuer at all;
 //   * the per-node rules the old nginx/Caddy fronts applied beyond plain
 //     proxying: /admin, body limits, CORS, the gateway's TLS upstream;
 //   * exposure: only 80/443 are published, and only by Caddy;
@@ -38,8 +39,9 @@ const sites = read('caddy/sites.caddy');
 
 // ── The contract (infra#24; the per-node overlays join under these) ─────────
 const ZONE = 'toonprotocol.dev';
-// The relay UI's own domain, in its own Porkbun zone.
-const UI_APEX = 'slopmachine.xyz';
+// The relay UIs' own domains, each in a zone of its own. One site block
+// serves them all, so they cannot drift apart.
+const UI_APEXES = ['slopmachine.xyz', 'spaceturtle.app'];
 // Where a browser asking for `/` on it lands: the relay's everyone-feed.
 const UI_LANDING = '/social';
 const CONTRACT = {
@@ -60,14 +62,14 @@ const CONTRACT = {
   [`onboard.devnet.${ZONE}`]: 'onboarder:4022',
   // blossom — blossom/deploy/Caddyfile: its public port only
   [`blossom.devnet.${ZONE}`]: 'blossom:3000',
-  // the relay UI's own domain: the relay's read port, as relay.${ZONE}
-  [UI_APEX]: 'relay-ws:7100',
+  // the relay UIs' own domains: the relay's read port, as relay.${ZONE}
+  ...Object.fromEntries(UI_APEXES.map((apex) => [apex, 'relay-ws:7100'])),
 };
 
 // Names that only redirect, and where to. No upstream of their own.
-const REDIRECTS = {
-  [`www.${UI_APEX}`]: `https://${UI_APEX}{uri}`,
-};
+const REDIRECTS = Object.fromEntries(
+  UI_APEXES.map((apex) => [`www.${apex}`, `https://${apex}{uri}`]),
+);
 
 // The old per-node connector names and the relay's old names. They reached the
 // one connector while toon CLI v0.2.0 still named them, and are gone now.
@@ -159,14 +161,14 @@ const GW_WORKLOADS = `gw.devnet.${ZONE}`; // the block that also holds *.gw
 const FAUCET = `faucet.devnet.${ZONE}`;
 const ONBOARD = `onboard.devnet.${ZONE}`;
 const BLOSSOM = `blossom.devnet.${ZONE}`;
-const RELAY = [`relay.${ZONE}`, UI_APEX];
+const RELAY = [`relay.${ZONE}`, ...UI_APEXES];
 // The one connector: it carries every app's traffic, the store's uploads
 // included, so it gets the connector fronts' rules and the largest body cap.
 const ONE = ZONE;
 const NEW_NAMES = [ZONE, `relay.${ZONE}`, BLOSSOM];
 // The names the edge holds no DNS power over: their domain's API access at the
 // registrar is off, so they are issued over HTTP-01 / TLS-ALPN-01 only.
-const NO_DNS_NAMES = [UI_APEX, `www.${UI_APEX}`];
+const NO_DNS_NAMES = UI_APEXES.flatMap((apex) => [apex, `www.${apex}`]);
 
 // client_max_body_size, from each node's nginx `location /`. nginx's `m` is
 // MiB, so these are written in Caddy's binary units.
@@ -299,33 +301,39 @@ describe('the gateway', () => {
   });
 });
 
-describe('the relay UI\'s own domain', () => {
+describe('the relay UIs\' own domains', () => {
   // The relay answers a plain `GET /` 426 on purpose (relay ADR 0001), so a
   // browser at the bare domain is sent to a UI page instead. A WebSocket
   // handshake or a NIP-11 request at `/` must still reach the relay.
-  const matcher = () => {
-    const m = body(UI_APEX).match(/^\s*@browser_root \{\n([\s\S]*?)^\s*\}$/m);
+  const matcher = (apex) => {
+    const m = body(apex).match(/^\s*@browser_root \{\n([\s\S]*?)^\s*\}$/m);
     assert.ok(m, 'no @browser_root matcher');
     return m[1];
   };
 
-  it(`redirects a browser asking for / to ${UI_LANDING}, temporarily`, () => {
-    assert.match(body(UI_APEX), new RegExp(`^\\s*redir @browser_root ${escapeRegExp(UI_LANDING)} 302$`, 'm'));
+  it('serves them from one site block, so every UI domain behaves the same', () => {
+    assert.deepEqual([...siteFor(UI_APEXES[0]).addresses].sort(), [...UI_APEXES].sort());
   });
 
-  it('matches only a GET or HEAD of / itself', () => {
-    assert.match(matcher(), /^\s*method GET HEAD$/m);
-    assert.match(matcher(), /^\s*path \/$/m);
-  });
+  for (const apex of UI_APEXES) {
+    it(`${apex} redirects a browser asking for / to ${UI_LANDING}, temporarily`, () => {
+      assert.match(body(apex), new RegExp(`^\\s*redir @browser_root ${escapeRegExp(UI_LANDING)} 302$`, 'm'));
+    });
 
-  it('leaves WebSocket handshakes and NIP-11 to the relay', () => {
-    assert.match(matcher(), /^\s*not header Upgrade \*$/m);
-    assert.match(matcher(), /^\s*not header Accept \*application\/nostr\+json\*$/m);
-  });
+    it(`${apex} matches only a GET or HEAD of / itself`, () => {
+      assert.match(matcher(apex), /^\s*method GET HEAD$/m);
+      assert.match(matcher(apex), /^\s*path \/$/m);
+    });
+
+    it(`${apex} leaves WebSocket handshakes and NIP-11 to the relay`, () => {
+      assert.match(matcher(apex), /^\s*not header Upgrade \*$/m);
+      assert.match(matcher(apex), /^\s*not header Accept \*application\/nostr\+json\*$/m);
+    });
+  }
 
   it('redirects / on no other name: relay.toonprotocol.dev keeps its 426', () => {
     const redirecting = blocks.filter((b) => /^\s*redir @/m.test(b.body)).flatMap((b) => b.addresses);
-    assert.deepEqual(redirecting, [UI_APEX]);
+    assert.deepEqual(redirecting.sort(), [...UI_APEXES].sort());
   });
 });
 
@@ -360,7 +368,7 @@ describe('certificates', () => {
     assert.doesNotMatch(caddyfile(), /^\s*acme_dns\b/m);
   });
 
-  it('issues slopmachine.xyz over no DNS issuer: the edge holds no DNS power over it', () => {
+  it('issues the relay UI domains over no DNS issuer: the edge holds no DNS power over them', () => {
     // Its own `issuer acme` with nothing in it replaces the global DNS-01
     // issuers; Let's Encrypt then validates over HTTP-01 / TLS-ALPN-01.
     assert.match(caddyfile(), /^\(http01\) \{\s*tls \{\s*issuer acme\s*\}\s*\}/m);
